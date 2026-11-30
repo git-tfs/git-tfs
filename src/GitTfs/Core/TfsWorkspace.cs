@@ -166,12 +166,54 @@ namespace GitTfs.Core
             return new TfsPolicyOverrideInfo { Comment = options.OverrideReason, Failures = checkinProblems.PolicyFailures };
         }
 
-        public string GetLocalPath(string path) => Path.Combine(_localDirectory, path);
+        public string GetLocalPath(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+                throw new GitTfsException($"Invalid workspace path '{path}'.");
+
+            var normalizedPath = NormalizePathSeparators(path);
+            if (IsRootedOrDriveRelative(normalizedPath))
+                throw new GitTfsException($"Path '{path}' resolves outside the workspace directory '{_localDirectory}'.");
+
+            var workspaceRoot = Path.GetFullPath(_localDirectory);
+            var workspaceRootWithSeparator = EnsureTrailingDirectorySeparator(workspaceRoot);
+            if (IsExtendedLengthPath(workspaceRoot) && HasRelativeNavigationSegment(normalizedPath))
+                throw new GitTfsException($"Path '{path}' resolves outside the workspace directory '{_localDirectory}'.");
+
+            var fullPath = Path.GetFullPath(Path.Combine(workspaceRoot, normalizedPath));
+            if (fullPath.Length <= workspaceRootWithSeparator.Length ||
+                !fullPath.StartsWith(workspaceRootWithSeparator, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new GitTfsException($"Path '{path}' resolves outside the workspace directory '{_localDirectory}'.");
+            }
+
+            return fullPath;
+        }
+
+        private static string NormalizePathSeparators(string path) =>
+            path.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
+
+        private static bool IsRootedOrDriveRelative(string path) =>
+            Path.IsPathRooted(path) || (path.Length >= 2 && path[1] == ':');
+
+        private static string EnsureTrailingDirectorySeparator(string path) =>
+            path.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal) ||
+            path.EndsWith(Path.AltDirectorySeparatorChar.ToString(), StringComparison.Ordinal)
+                ? path
+                : path + Path.DirectorySeparatorChar;
+
+        private static bool IsExtendedLengthPath(string path) =>
+            path.StartsWith(@"\\?\", StringComparison.Ordinal) ||
+            path.StartsWith(@"\\.\", StringComparison.Ordinal);
+
+        private static bool HasRelativeNavigationSegment(string path) =>
+            path.Split(Path.DirectorySeparatorChar).Any(segment => segment == "." || segment == "..");
 
         public void Add(string path)
         {
+            var localPath = GetLocalPath(path);
             Trace.TraceInformation(" add " + path);
-            var added = _workspace.PendAdd(GetLocalPath(path));
+            var added = _workspace.PendAdd(localPath);
             if (added != 1) throw new Exception("One item should have been added, but actually added " + added + " items.");
         }
 
@@ -210,9 +252,11 @@ namespace GitTfs.Core
 
         public void Rename(string pathFrom, string pathTo, string score)
         {
+            var localPathFrom = GetLocalPath(pathFrom);
+            var localPathTo = GetLocalPath(pathTo);
             Trace.TraceInformation(" rename " + pathFrom + " to " + pathTo + " (score: " + score + ")");
-            GetFromTfs(GetLocalPath(pathFrom));
-            var result = _workspace.PendRename(GetLocalPath(pathFrom), GetLocalPath(pathTo));
+            GetFromTfs(localPathFrom);
+            var result = _workspace.PendRename(localPathFrom, localPathTo);
             if (result != 1) throw new ApplicationException("Unable to rename item from " + pathFrom + " to " + pathTo);
         }
 
